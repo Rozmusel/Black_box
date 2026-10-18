@@ -283,6 +283,7 @@ int main() {
     feedback->set_pattern("[%Y-%m-%d %H:%M:%S] %v");
 
     Database bd("database/bot.db", SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+    bd.setBusyTimeout(5000);
     initDB(bd);
 
     string token;
@@ -370,31 +371,37 @@ int main() {
             "database/bot.db",
             SQLite::OPEN_READWRITE
         );
+        workerDb.setBusyTimeout(5000);
 
         while (!g_stopRequested.load(std::memory_order_acquire)) {
             try {
                 const vector<pair<int64_t, string>> files = getDelayedFiles(workerDb);
 
                 for (const auto& file : files) {
-                    const string sentFileId = SendDocumentViaLocalServer(
-                        "http://127.0.0.1:8081",
-                        token,
-                        file.first,
-                        file.second,
-                        "application/pdf",
-                        "",
-                        "HTML" 
-                    );
+                    try {
+                        const string sentFileId = SendDocumentViaLocalServer(
+                            "http://127.0.0.1:8081",
+                            token,
+                            file.first,
+                            file.second,
+                            "application/pdf",
+                            "",
+                            "HTML"
+                        );
 
-                    if (!sentFileId.empty()) {
-                        deleteDelayedFile(workerDb, file.first, file.second);
-                        const string sourcePath = file.second.starts_with("temp/")
-                            ? file.second.substr(5)
-                            : file.second;
-                        recordDownloadedFileByPath(workerDb, file.first, sourcePath);
-                        fs::remove(fs::u8path(file.second));
-                        spdlog::info("Отправка отложенного файла пользователю {} {}: {}", getUsername(workerDb, file.first), file.first, file.second);
-                        user_logs->info("{}| Отправка отложенного файла {}", file.first, file.second.substr(file.second.find_last_of("/\\") + 1));
+                        if (!sentFileId.empty()) {
+                            const string sourcePath = file.second.starts_with("temp/")
+                                ? file.second.substr(5)
+                                : file.second;
+                            deleteDelayedFile(workerDb, file.first, file.second);
+                            recordDownloadedFileByPath(workerDb, file.first, sourcePath);
+                            fs::remove(fs::u8path(file.second));
+                            spdlog::info("Отправка отложенного файла пользователю {} {}: {}", getUsername(workerDb, file.first), file.first, file.second);
+                            user_logs->info("{}| Отправка отложенного файла {}", getUsername(workerDb, file.first), file.second.substr(file.second.find_last_of("/\\") + 1));
+                        }
+                    }
+                    catch (const exception& error) {
+                        spdlog::error("Ошибка обработки отложенного файла '{}' для пользователя {}: {}", file.second, file.first, error.what());
                     }
                 }
             }
@@ -608,10 +615,12 @@ int main() {
                     setUserGroup(bd, query->from->id, query->data.c_str());  // добавляет пользователю выбнанную группу
                     setUserState(bd, query->from->id, 1);  // ставим статус общего меню с файлами
                     InputMediaPhoto::Ptr media = MessageMedia(
-                        getMediaIdFromDatabase(bd , "freedom"), "Поздравляю, вы получили доступ ко всем материалам.\n"
+                        getMediaIdFromDatabase(bd , "freedom"),
+                        "Поздравляю, вы получили доступ ко всем материалам.\n"
                         "Чтобы попасть в основное меню, используйте /start\n"
-                        "Настоятельно рекомендуется ознакомиться с репозиторием данного проекта https://github.com/Rozmusel/Black_box\n"
-                        "На главной странице вы найдёте описание всех новых функций, а также, если вы обнаружите неисправность, сообщите о ней во вкладке Issues."
+                        "Настоятельно рекомендуется ознакомиться с репозиторием проекта: https://github.com/Rozmusel/Black_box\n"
+                        "На главной странице вы найдёте описание всех новых функций, а также, если вы обнаружите неисправность, сообщите о ней во вкладке Issues.",
+                        "HTML"
                     );
                     bot.getApi().editMessageMedia(media, query->message->chat->id, query->message->messageId);
                     answerCallback("Воздух потрескивает от свободы");
