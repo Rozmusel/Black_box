@@ -780,9 +780,10 @@ int main() {
                     vector<string> buttons = {"Лекции", "Семинары", "Архив", "Настройки"};
                     if (UserAccess(bd, query->message->chat->id) == ADMIN) buttons.push_back("Администраторская");    // isUserAdmin(message->from->id)
                     InlineKeyboardMarkup::Ptr keyboard = ColKeyboard(buttons);
-                    InputMediaPhoto::Ptr media = MessageMedia(
-                        getMediaIdFromDatabase(bd , "fire_start"), "Выберите опцию"
-                    );
+                    InputMediaAnimation::Ptr media = std::make_shared<InputMediaAnimation>();
+                    media->media = getMediaIdFromDatabase(bd, "fire_start");
+                    media->caption = "Выберите опцию";
+                    media->parseMode = "HTML";
                     bot.getApi().editMessageMedia(media, query->message->chat->id, query->message->messageId, "", keyboard);
                 }
             break;
