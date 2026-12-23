@@ -5,3 +5,5 @@ logs/
 files/
 TGBotAPI/
 temp/
+diagnostics/incoming/*
+!diagnostics/incoming/README.md

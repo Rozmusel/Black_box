@@ -66,9 +66,29 @@ struct WatermarkTask {
     int64_t scheduledAt;
 };
 
+struct MergeTask {
+    int64_t chatId;
+    std::string username;
+    std::string subjectName;
+    std::string subjectType;
+    std::string subjectTypePluralTitle;
+    std::string groupName;
+    std::string userFolder;
+    std::string outputPath;
+    std::vector<std::string> inputFiles;
+    int8_t fileType;
+    int first;
+    int last;
+    bool alternativeDownload;
+};
+
 std::queue<WatermarkTask> g_watermarkTasks;
 std::mutex g_watermarkMutex;
 std::condition_variable g_watermarkCondition;
+
+std::queue<MergeTask> g_mergeTasks;
+std::mutex g_mergeMutex;
+std::condition_variable g_mergeCondition;
 
 void handleShutdownSignal(int) {
     g_stopRequested.store(true, std::memory_order_release);
@@ -376,25 +396,34 @@ int main() {
                 const vector<pair<int64_t, string>> files = getDelayedFiles(workerDb);
 
                 for (const auto& file : files) {
-                    const string sentFileId = SendDocumentViaLocalServer(
-                        "http://127.0.0.1:8081",
-                        token,
-                        file.first,
-                        file.second,
-                        "application/pdf",
-                        "",
-                        "HTML" 
-                    );
+                    try {
+                        spdlog::info("Попытка отправить отложенный файл пользователю {}: {}", file.first, file.second);
+                        const string sentFileId = SendDocumentViaLocalServer(
+                            "http://127.0.0.1:8081",
+                            token,
+                            file.first,
+                            file.second,
+                            "application/pdf",
+                            "",
+                            "HTML"
+                        );
 
-                    if (!sentFileId.empty()) {
-                        deleteDelayedFile(workerDb, file.first, file.second);
+                        if (sentFileId.empty()) {
+                            spdlog::error("Не удалось отправить отложенный файл пользователю {}; задача останется в очереди: {}", file.first, file.second);
+                            continue;
+                        }
+
                         const string sourcePath = file.second.starts_with("temp/")
                             ? file.second.substr(5)
                             : file.second;
                         recordDownloadedFileByPath(workerDb, file.first, sourcePath);
+                        deleteDelayedFile(workerDb, file.first, file.second);
                         fs::remove(fs::u8path(file.second));
-                        spdlog::info("Отправка отложенного файла пользователю {} {}: {}", getUsername(workerDb, file.first), file.first, file.second);
+                        spdlog::info("Отложенный файл отправлен пользователю {} {}: {}", getUsername(workerDb, file.first), file.first, file.second);
                         user_logs->info("{}| Отправка отложенного файла {}", file.first, file.second.substr(file.second.find_last_of("/\\") + 1));
+                    }
+                    catch (const exception& error) {
+                        spdlog::error("Ошибка отправки отложенного файла пользователю {}; задача останется в очереди: {}: {}", file.first, file.second, error.what());
                     }
                 }
             }
@@ -411,6 +440,78 @@ int main() {
         }
 
         spdlog::info("Поток отложенных файлов завершён");
+    });
+
+    thread mergeWorker([&bot, &user_logs, token, YaToken]() mutable {
+        Database workerDb(
+            "database/bot.db",
+            SQLite::OPEN_READWRITE
+        );
+
+        while (true) {
+            MergeTask task;
+            {
+                std::unique_lock<std::mutex> lock(g_mergeMutex);
+                g_mergeCondition.wait(lock, [] {
+                    return g_stopRequested.load(std::memory_order_acquire) || !g_mergeTasks.empty();
+                });
+
+                if (g_stopRequested.load(std::memory_order_acquire) && g_mergeTasks.empty())
+                    break;
+
+                task = std::move(g_mergeTasks.front());
+                g_mergeTasks.pop();
+            }
+
+            try {
+                spdlog::info("Начато объединение {} файлов для пользователя {}", task.inputFiles.size(), task.chatId);
+                if (pdfMerge(task.inputFiles, task.outputPath) != 0)
+                    throw runtime_error("Не удалось объединить PDF-файлы");
+
+                if (task.alternativeDownload) {
+                    const string range = task.first == 1 && task.last == static_cast<int>(task.inputFiles.size())
+                        ? "1-" + to_string(task.last)
+                        : to_string(task.first) + "-" + to_string(task.last);
+                    const string remotePath = "app:/" + task.userFolder + "/" + task.groupName + " " +
+                        task.subjectName + " " + task.subjectType + " " + range + ".pdf";
+                    const string publicLink = uploadFileToYandexDisk(YaToken, task.outputPath, remotePath);
+                    if (publicLink.empty())
+                        throw runtime_error("Не удалось загрузить объединенный файл на Яндекс.Диск");
+                    bot.getApi().sendMessage(task.chatId, "Файл доступен по ссылке: " + publicLink);
+                } else {
+                    const string sentFileId = SendDocumentViaLocalServer(
+                        "http://127.0.0.1:8081",
+                        token,
+                        task.chatId,
+                        task.outputPath,
+                        "application/pdf",
+                        "",
+                        "HTML"
+                    );
+                    if (sentFileId.empty())
+                        throw runtime_error("Локальный Telegram API не подтвердил отправку файла");
+                }
+
+                for (int count = task.first; count <= task.last; ++count)
+                    recordDownloadedFile(workerDb, task.chatId, task.subjectName, task.groupName, task.fileType, static_cast<int8_t>(count));
+
+                user_logs->info("{}| Скачал объединенный файл {} {} {}-{}", task.username, task.subjectName, task.subjectType, task.first, task.last);
+                bot.getApi().sendMessage(task.chatId, "Файл подготовлен и отправлен");
+                fs::remove(fs::u8path(task.outputPath));
+                spdlog::info("Объединенный файл отправлен пользователю {}", task.chatId);
+            }
+            catch (const exception& error) {
+                spdlog::error("Ошибка объединения/отправки файла пользователю {}: {}", task.chatId, error.what());
+                try {
+                    bot.getApi().sendMessage(task.chatId, "Не удалось подготовить или отправить файл. Попробуйте позже.");
+                }
+                catch (const exception& notifyError) {
+                    spdlog::error("Не удалось уведомить пользователя {} об ошибке объединения: {}", task.chatId, notifyError.what());
+                }
+            }
+        }
+
+        spdlog::info("Поток объединения файлов завершён");
     });
 
     bot.getEvents().onAnyMessage([&bot, &user_logs, &feedback, &bd, &token, deadHandChatId](Message::Ptr message) {
@@ -677,7 +778,7 @@ int main() {
                     if (UserAccess(bd, query->message->chat->id) == ADMIN) buttons.push_back("Администраторская");    // isUserAdmin(message->from->id)
                     InlineKeyboardMarkup::Ptr keyboard = ColKeyboard(buttons);
                     InputMediaPhoto::Ptr media = MessageMedia(
-                        getMediaIdFromDatabase(bd , "start"), "Выберите опцию"
+                        getMediaIdFromDatabase(bd , "fire_start"), "Выберите опцию"
                     );
                     bot.getApi().editMessageMedia(media, query->message->chat->id, query->message->messageId, "", keyboard);
                 }
@@ -802,44 +903,30 @@ int main() {
                 for (int8_t i = 1; i <= count; i++) {
                     files.push_back(getFilePath(bd, subject_name, fileType, i, group_name));
                 }
-                string filePath = "temp/" + subject_name + " " + subjectTypePluralTitle + " 1-" + std::to_string(count) + ".pdf";
-                pdfMerge(files, filePath);
-                if (UserAlternativeDownload(bd, query->from->id)) {
-                    string dir = getUsername(bd, query->from->id).empty() ? to_string(query->from->id) : getUsername(bd, query->from->id);
-                    string YaPath = "app:/" + dir + "/" + group_name + " " + subject_name + " " + subject_type + " 1-" + std::to_string(count) + ".pdf";
-                    string publicLink = uploadFileToYandexDisk(YaToken, filePath, YaPath);
-                    bot.getApi().sendMessage(query->message->chat->id, "Файл доступен по ссылке: " + publicLink);
-                    if (!publicLink.empty()) {
-                        for (int8_t downloadedCount = 1; downloadedCount <= count; downloadedCount++)
-                            recordDownloadedFile(bd, query->message->chat->id, subject_name, group_name, fileType, downloadedCount);
-                        user_logs->info("{}| Получил ссылку на полный файл {} {}", query->from->username.c_str(), subject_name, subject_type);
-                        fs::remove(fs::u8path(filePath));
-                    } else {
-                        bot.getApi().sendMessage(query->message->chat->id, "Не удалось загрузить файл на Яндекс.Диск");
-                        spdlog::error("Ошибка загрузки полного файла на Яндекс.Диск: {}", filePath);
-                        user_logs->error("{}| Не удалось загрузить полный файл на Яндекс.Диск {} {}", query->from->username.c_str(), subject_name, subject_type);
-                    }
-                } else {
-                string response = SendDocumentViaLocalServer(
-                        "http://127.0.0.1:8081",
-                        token,
-                        query->message->chat->id,
-                        filePath,
-                        "application/pdf",
-                        "",
-                        "HTML"
-                    );
-                if (!response.empty()) {
-                    for (int8_t downloadedCount = 1; downloadedCount <= count; downloadedCount++)
-                        recordDownloadedFile(bd, query->message->chat->id, subject_name, group_name, fileType, downloadedCount);
-                    user_logs->info("{}| Скачал полный файл {} {}", query->from->username.c_str(), subject_name, subject_type);
-                    fs::remove(fs::u8path(filePath));
-                } else {
-                    bot.getApi().sendMessage(query->message->chat->id, "Не удалось отправить файл");
-                    spdlog::error("Ошибка отправки полного файла: {}", filePath);
-                    user_logs->error("{}| Не удалось отправить полный файл {} {}", query->from->username.c_str(), subject_name, subject_type);
+                const int64_t outputId = std::chrono::steady_clock::now().time_since_epoch().count();
+                const string filePath = "temp/merge_" + to_string(query->from->id) + "_" + to_string(outputId) + ".pdf";
+                const string username = getUsername(bd, query->from->id);
+                MergeTask task{
+                    query->message->chat->id,
+                    query->from->username,
+                    subject_name,
+                    subject_type,
+                    subjectTypePluralTitle,
+                    group_name,
+                    username.empty() ? to_string(query->from->id) : username,
+                    filePath,
+                    std::move(files),
+                    fileType,
+                    1,
+                    count,
+                    UserAlternativeDownload(bd, query->from->id) != 0
+                };
+                {
+                    std::lock_guard<std::mutex> lock(g_mergeMutex);
+                    g_mergeTasks.push(std::move(task));
                 }
-            }
+                g_mergeCondition.notify_one();
+                bot.getApi().sendMessage(query->message->chat->id, "Файл собирается");
             }
             if (query->data == "interval_mode") {
                 if (UserAccess(bd, query->message->chat->id) < PREMIUM) {
@@ -903,44 +990,30 @@ int main() {
                 for (int8_t i = first; i <= second; i++) {
                     files.push_back(getFilePath(bd, subject_name, fileType, i, group_name));
                 }
-                string filePath = "temp/" + subject_name + " " + subjectTypePluralTitle + " " + to_string(first) + "-" + std::to_string(second) + ".pdf";
-                pdfMerge(files, filePath);
-                if (UserAlternativeDownload(bd, query->from->id)) {
-                    string dir = getUsername(bd, query->from->id).empty() ? to_string(query->from->id) : getUsername(bd, query->from->id);
-                    string YaPath = "app:/" + dir + "/" + group_name + " " + subject_name + " " + subject_type + " " + to_string(first) + "-" + std::to_string(second) + ".pdf";
-                    string publicLink = uploadFileToYandexDisk(YaToken, filePath, YaPath);
-                    bot.getApi().sendMessage(query->message->chat->id, "Файл доступен по ссылке: " + publicLink);
-                    if (!publicLink.empty()) {
-                        for (int8_t downloadedCount = first; downloadedCount <= second; downloadedCount++)
-                            recordDownloadedFile(bd, query->message->chat->id, subject_name, group_name, fileType, downloadedCount);
-                        user_logs->info("{}| Получил ссылку {} {} {} {}", query->from->username.c_str(), subject_name, subject_type, first, second);
-                        fs::remove(fs::u8path(filePath));
-                    } else {
-                        bot.getApi().sendMessage(query->message->chat->id, "Не удалось загрузить файл на Яндекс.Диск");
-                        spdlog::error("Ошибка загрузки объединенного файла на Яндекс.Диск: {}", filePath);
-                        user_logs->error("{}| Не удалось загрузить объединенный файл на Яндекс.Диск {} {} {} {}", query->from->username.c_str(), subject_name, subject_type, first, second);
-                    }
-                } else {
-                string response = SendDocumentViaLocalServer(
-                        "http://127.0.0.1:8081",
-                        token,
-                        query->message->chat->id,
-                        filePath,
-                        "application/pdf",
-                        "",
-                        "HTML"
-                    );
-                if (!response.empty()) {
-                    for (int8_t downloadedCount = first; downloadedCount <= second; downloadedCount++)
-                        recordDownloadedFile(bd, query->message->chat->id, subject_name, group_name, fileType, downloadedCount);
-                    user_logs->error("{}| Скачал файл {} {} {} {}", query->from->username.c_str(), subject_name, subject_type, first, second);
-                    fs::remove(fs::u8path(filePath));
-                } else {
-                    bot.getApi().sendMessage(query->message->chat->id, "Не удалось отправить файл");
-                    spdlog::error("Ошибка отправки объединенного файла: {}", filePath);
-                    user_logs->error("{}| Не удалось отправить объединенный файл {} {} {} {}", query->from->username.c_str(), subject_name, subject_type, first, second);
+                const int64_t outputId = std::chrono::steady_clock::now().time_since_epoch().count();
+                const string filePath = "temp/merge_" + to_string(query->from->id) + "_" + to_string(outputId) + ".pdf";
+                const string username = getUsername(bd, query->from->id);
+                MergeTask task{
+                    query->message->chat->id,
+                    query->from->username,
+                    subject_name,
+                    subject_type,
+                    subjectTypePluralTitle,
+                    group_name,
+                    username.empty() ? to_string(query->from->id) : username,
+                    filePath,
+                    std::move(files),
+                    fileType,
+                    first,
+                    second,
+                    UserAlternativeDownload(bd, query->from->id) != 0
+                };
+                {
+                    std::lock_guard<std::mutex> lock(g_mergeMutex);
+                    g_mergeTasks.push(std::move(task));
                 }
-            }
+                g_mergeCondition.notify_one();
+                bot.getApi().sendMessage(query->message->chat->id, "Файл собирается");
                 
             }
             }
@@ -1248,7 +1321,7 @@ int main() {
             if (UserAccess(bd, message->chat->id) == ADMIN)
                 buttons.push_back("Администраторская");
             InlineKeyboardMarkup::Ptr keyboard = ColKeyboard(buttons);
-            auto msg = bot.getApi().sendPhoto(message->chat->id, getMediaIdFromDatabase(bd, "start"),
+            auto msg = bot.getApi().sendPhoto(message->chat->id, getMediaIdFromDatabase(bd, "fire_start"),
                                    "Выберите опцию",
                                    nullptr, keyboard, "Markdown");
             if (getLastMenuMessageId(bd, message->from->id) != 0)
@@ -1343,8 +1416,12 @@ int main() {
     }
 
     g_watermarkCondition.notify_all();
+    g_mergeCondition.notify_all();
     if (watermarkWorker.joinable())
         watermarkWorker.join();
+
+    if (mergeWorker.joinable())
+        mergeWorker.join();
 
     if (delayedFiles.joinable()) {
         g_shutdownCondition.notify_all();

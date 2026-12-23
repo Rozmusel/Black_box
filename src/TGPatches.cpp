@@ -4,6 +4,7 @@
 #include <filesystem>
 #include <fstream>
 #include <sstream>
+#include <mutex>
 #include <curl/curl.h>
 #ifdef _WIN32
 #include <windows.h>
@@ -108,13 +109,14 @@ std::string SendDocumentViaLocalServer(const std::string& apiUrl,
     std::filesystem::path absolutePath = std::filesystem::absolute(path);
     spdlog::debug("Resolved document path: {}", pathToUtf8String(absolutePath));
 
-    static bool curlInitialized = false;
-    if (!curlInitialized) {
-        if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
-            spdlog::error("curl_global_init failed");
-            return std::string();
-        }
-        curlInitialized = true;
+    static std::once_flag curlInitFlag;
+    static CURLcode curlInitResult = CURLE_FAILED_INIT;
+    std::call_once(curlInitFlag, [] {
+        curlInitResult = curl_global_init(CURL_GLOBAL_DEFAULT);
+    });
+    if (curlInitResult != CURLE_OK) {
+        spdlog::error("curl_global_init failed");
+        return std::string();
     }
 
     CURL* curl = curl_easy_init();
@@ -136,6 +138,8 @@ std::string SendDocumentViaLocalServer(const std::string& apiUrl,
     curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, curlWriteCallback);
     curl_easy_setopt(curl, CURLOPT_WRITEDATA, &response);
     curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 1L);
+    curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 30L);
+    curl_easy_setopt(curl, CURLOPT_TIMEOUT, 900L);
 
     curl_mime* mime = curl_mime_init(curl);
     if (!mime) {
