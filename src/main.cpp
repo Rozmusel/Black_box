@@ -1324,9 +1324,8 @@ int main() {
             if (UserAccess(bd, message->chat->id) == ADMIN)
                 buttons.push_back("Администраторская");
             InlineKeyboardMarkup::Ptr keyboard = ColKeyboard(buttons);
-            auto msg = bot.getApi().sendPhoto(message->chat->id, getMediaIdFromDatabase(bd, "fire_start"),
-                                   "Выберите опцию",
-                                   nullptr, keyboard, "Markdown");
+            auto msg = bot.getApi().sendAnimation(message->chat->id, getMediaIdFromDatabase(bd, "fire_start"),
+                                                  0, 0, 0, "", "Выберите опцию", nullptr, keyboard);
             if (getLastMenuMessageId(bd, message->from->id) != 0)
                 deleteMessageIfExists(bot, message->chat->id, getLastMenuMessageId(bd, message->from->id));
             deleteMessageIfExists(bot, message->chat->id, message->messageId);
