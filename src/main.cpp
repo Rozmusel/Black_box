@@ -409,8 +409,6 @@ int main() {
                             "",
                             "HTML"
                         );
-<<<<<<< HEAD
-
                         if (sentFileId.empty()) {
                             spdlog::error("Не удалось отправить отложенный файл пользователю {}; задача останется в очереди: {}", file.first, file.second);
                             continue;
@@ -423,23 +421,7 @@ int main() {
                         deleteDelayedFile(workerDb, file.first, file.second);
                         fs::remove(fs::u8path(file.second));
                         spdlog::info("Отложенный файл отправлен пользователю {} {}: {}", getUsername(workerDb, file.first), file.first, file.second);
-                        user_logs->info("{}| Отправка отложенного файла {}", file.first, file.second.substr(file.second.find_last_of("/\\") + 1));
-=======
-
-                        if (!sentFileId.empty()) {
-                            const string sourcePath = file.second.starts_with("temp/")
-                                ? file.second.substr(5)
-                                : file.second;
-                            deleteDelayedFile(workerDb, file.first, file.second);
-                            recordDownloadedFileByPath(workerDb, file.first, sourcePath);
-                            fs::remove(fs::u8path(file.second));
-                            spdlog::info("Отправка отложенного файла пользователю {} {}: {}", getUsername(workerDb, file.first), file.first, file.second);
-                            user_logs->info("{}| Отправка отложенного файла {}", getUsername(workerDb, file.first), file.second.substr(file.second.find_last_of("/\\") + 1));
-                        }
-                    }
-                    catch (const exception& error) {
-                        spdlog::error("Ошибка обработки отложенного файла '{}' для пользователя {}: {}", file.second, file.first, error.what());
->>>>>>> b4a3b0b8e5c51b9b6c00e1543e916c9a3e0f3c95
+                        user_logs->info("{}| Отправка отложенного файла {}", getUsername(workerDb, file.first), file.second.substr(file.second.find_last_of("/\\") + 1));
                     }
                     catch (const exception& error) {
                         spdlog::error("Ошибка отправки отложенного файла пользователю {}; задача останется в очереди: {}: {}", file.first, file.second, error.what());
