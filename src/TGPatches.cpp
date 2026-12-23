@@ -91,7 +91,8 @@ std::string SendDocumentViaLocalServer(const std::string& apiUrl,
                                           const std::string& filePath,
                                           const std::string& mimeType,
                                           const std::string& caption,
-                                          const std::string& parseMode)
+                                          const std::string& parseMode,
+                                          const std::string& fileName)
 {
     std::filesystem::path path = makePathFromString(filePath);
     path = resolveExistingPath(path);
@@ -156,6 +157,9 @@ std::string SendDocumentViaLocalServer(const std::string& apiUrl,
     curl_mime_name(part, "document");
     std::string fullPath = pathToUtf8String(absolutePath);
     curl_mime_filedata(part, fullPath.c_str());
+    if (!fileName.empty()) {
+        curl_mime_filename(part, fileName.c_str());
+    }
     if (!mimeType.empty()) {
         curl_mime_type(part, mimeType.c_str());
     }

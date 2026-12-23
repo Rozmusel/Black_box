@@ -36,7 +36,7 @@ vector<pair<string,string>> delSubjectsByFiles(Database &db, const string& type,
 void deleteLastSubject(Database &db, const string& subject_name);
 string getFileId(Database &db, const string& name, int8_t type, int8_t count, const string& group_name);
 int UserAlternativeDownload(Database &db, int64_t chat_id);
-vector<pair<int64_t,string>> getDelayedFiles(Database &db);
+vector<pair<int64_t,string>> getDelayedFiles(Database &db, int limit);
 void deleteDelayedFile(Database &db, int64_t chat_id, const string& file_path);
 string getFilePath(Database &db, const string& name, int8_t type, int8_t count, const string& group_name);
 string getFileIdByPath(Database &db, const string& file_path);

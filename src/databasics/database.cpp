@@ -521,15 +521,18 @@ int UserAlternativeDownload(Database &db, int64_t chat_id) {
     throw runtime_error("Chat not found");
 }
 
-vector<pair<int64_t, string>> getDelayedFiles(Database &db) {
+vector<pair<int64_t, string>> getDelayedFiles(Database &db, int limit) {
     spdlog::debug("Fetching delayed files that are due to be sent. Current time: {}", chrono::duration_cast<chrono::minutes>(chrono::system_clock::now().time_since_epoch()).count());
     SQLite::Statement query(
         db,
         "SELECT chat_id, file_path "
         "FROM delays "
         "WHERE scheduled_at > 0 "
-        "AND scheduled_at <= strftime('%s', 'now') / 60"
+        "AND scheduled_at <= strftime('%s', 'now') / 60 "
+        "ORDER BY scheduled_at DESC, rowid DESC "
+        "LIMIT ?"
     );
+    query.bind(1, limit);
 
     vector<pair<int64_t, string>> delayedFiles;
 

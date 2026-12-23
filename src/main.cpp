@@ -387,6 +387,7 @@ int main() {
     });
 
     thread delayedFiles([&bot, &token, &user_logs, deadHandChatId]() {
+        constexpr int batchSize = 10;
         Database workerDb(
             "database/bot.db",
             SQLite::OPEN_READWRITE
@@ -395,7 +396,9 @@ int main() {
 
         while (!g_stopRequested.load(std::memory_order_acquire)) {
             try {
-                const vector<pair<int64_t, string>> files = getDelayedFiles(workerDb);
+                const vector<pair<int64_t, string>> files = getDelayedFiles(workerDb, batchSize);
+                if (!files.empty())
+                    spdlog::info("В очереди отложенной отправки найдено {} готовых задач", files.size());
 
                 for (const auto& file : files) {
                     try {
@@ -410,8 +413,7 @@ int main() {
                             "HTML"
                         );
                         if (sentFileId.empty()) {
-                            spdlog::error("Не удалось отправить отложенный файл пользователю {}; задача останется в очереди: {}", file.first, file.second);
-                            continue;
+                            throw runtime_error("Локальный Telegram API не вернул file_id");
                         }
 
                         const string sourcePath = file.second.starts_with("temp/")
@@ -424,9 +426,20 @@ int main() {
                         user_logs->info("{}| Отправка отложенного файла {}", getUsername(workerDb, file.first), file.second.substr(file.second.find_last_of("/\\") + 1));
                     }
                     catch (const exception& error) {
-                        spdlog::error("Ошибка отправки отложенного файла пользователю {}; задача останется в очереди: {}: {}", file.first, file.second, error.what());
+                        const int64_t retryAt = std::chrono::duration_cast<std::chrono::minutes>(
+                            std::chrono::system_clock::now().time_since_epoch()).count() + 5;
+                        try {
+                            setDelayedFile(workerDb, file.first, file.second, retryAt);
+                            spdlog::error("Ошибка отправки отложенного файла пользователю {}; повтор через 5 минут: {}: {}", file.first, file.second, error.what());
+                        }
+                        catch (const exception& queueError) {
+                            spdlog::critical("Не удалось перенести задачу отложенной отправки для пользователя {}: {}", file.first, queueError.what());
+                        }
                     }
                 }
+
+                if (files.size() == static_cast<size_t>(batchSize))
+                    continue;
             }
             catch (const exception& error) {
                 const string errorText = "Ошибка в потоке отложенных файлов:\n" + string(error.what());
@@ -435,7 +448,7 @@ int main() {
             }
 
             std::unique_lock<std::mutex> lock(g_shutdownMutex);
-            g_shutdownCondition.wait_for(lock, chrono::seconds(60), [] {
+            g_shutdownCondition.wait_for(lock, chrono::seconds(10), [] {
                 return g_stopRequested.load(std::memory_order_acquire);
             });
         }
@@ -469,6 +482,9 @@ int main() {
                 if (pdfMerge(task.inputFiles, task.outputPath) != 0)
                     throw runtime_error("Не удалось объединить PDF-файлы");
 
+                const string downloadFilename = task.subjectName + " " + task.subjectTypePluralTitle + " " +
+                    to_string(task.first) + "-" + to_string(task.last) + ".pdf";
+
                 if (task.alternativeDownload) {
                     const string range = task.first == 1 && task.last == static_cast<int>(task.inputFiles.size())
                         ? "1-" + to_string(task.last)
@@ -487,7 +503,8 @@ int main() {
                         task.outputPath,
                         "application/pdf",
                         "",
-                        "HTML"
+                        "HTML",
+                        downloadFilename
                     );
                     if (sentFileId.empty())
                         throw runtime_error("Локальный Telegram API не подтвердил отправку файла");
@@ -497,7 +514,6 @@ int main() {
                     recordDownloadedFile(workerDb, task.chatId, task.subjectName, task.groupName, task.fileType, static_cast<int8_t>(count));
 
                 user_logs->info("{}| Скачал объединенный файл {} {} {}-{}", task.username, task.subjectName, task.subjectType, task.first, task.last);
-                bot.getApi().sendMessage(task.chatId, "Файл подготовлен и отправлен");
                 fs::remove(fs::u8path(task.outputPath));
                 spdlog::info("Объединенный файл отправлен пользователю {}", task.chatId);
             }

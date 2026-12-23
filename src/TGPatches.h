@@ -13,4 +13,5 @@ std::string SendDocumentViaLocalServer(const std::string& apiUrl,
                                       const std::string& filePath,
                                       const std::string& mimeType,
                                       const std::string& caption = "",
-                                      const std::string& parseMode = "HTML");
+                                      const std::string& parseMode = "HTML",
+                                      const std::string& fileName = "");
